@@ -24,7 +24,7 @@ const BUNDLED_VOUCHERS = {
 
 // Límite de publicaciones de vacantes por plan enterprise (null = ilimitado)
 const ENTERPRISE_VACANCY_LIMITS = {
-    business:   3,
+    business:   5,
     enterprise: null,
 };
 

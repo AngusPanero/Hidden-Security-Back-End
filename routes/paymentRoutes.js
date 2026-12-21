@@ -76,7 +76,7 @@ const PLANS_WITH_VOUCHER_ADDON = ['starter'];
 
 // Límite de publicaciones por plan enterprise
 const ENTERPRISE_VACANCY_LIMITS = {
-    business:   3,    // 6 meses → 3 publicaciones
+    business:   5,    // 6 meses → 5 publicaciones
     enterprise: null, // 12 meses → ilimitadas (null = sin límite)
 };
 
