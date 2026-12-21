@@ -6,6 +6,8 @@ const { CV } = require("../models/cvModel");
 const { Vacancy } = require("../models/vacancyModel");
 const verifyToken = require("../middleware/authMiddleware");
 const enterpriseMiddleware = require("../middleware/enterpriseMiddleware");
+// Pestañas que habilita el dueño a cada empleado (el dueño pasa siempre)
+const { requireSection } = enterpriseMiddleware;
 const auth = require("../config/firebase");
 const { readCompletedCourses, getCourseSkillsFromClaims } = require("../config/courses");
 
@@ -436,9 +438,10 @@ cvRouter.delete("/api/cv/me", verifyToken, async (req, res) => {
 // ─── GET /api/cv/matches/:vacancyId ───────────────────────────────────────────
 // Compatibilidad de los postulados de una vacante + candidatos con CV que
 // todavía no se postularon. Solo la empresa dueña de la vacante.
-cvRouter.get("/api/cv/matches/:vacancyId", enterpriseMiddleware, async (req, res) => {
+cvRouter.get("/api/cv/matches/:vacancyId", enterpriseMiddleware, requireSection("postulados"), async (req, res) => {
   try {
-    const companyUid = req.user?.uid;
+    // La empresa (el dueño), también cuando consulta un empleado
+    const companyUid = req.enterprise?.uid;
     if (!companyUid) return res.status(401).json({ message: "SESIÓN_INVÁLIDA" });
 
     const { vacancyId } = req.params;
@@ -544,7 +547,7 @@ cvRouter.get("/api/cv/matches/:vacancyId", enterpriseMiddleware, async (req, res
 
 // ─── GET /api/cv/user/:userId ─────────────────────────────────────────────────
 // Solo empresas pueden ver el CV de un postulante específico
-cvRouter.get("/api/cv/user/:userId", enterpriseMiddleware, async (req, res) => {
+cvRouter.get("/api/cv/user/:userId", enterpriseMiddleware, requireSection("postulados", "users"), async (req, res) => {
   try {
     const cv = await CV.findOne({ userId: req.params.userId }).lean();
     if (!cv) return res.status(404).json({ message: "CV no encontrado" });

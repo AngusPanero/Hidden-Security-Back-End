@@ -3,6 +3,8 @@ const vacancyRouter  = express.Router();
 
 const { Vacancy, IT_SKILLS } = require("../models/vacancyModel");
 const enterpriseMiddleware  = require("../middleware/enterpriseMiddleware");
+// Pestañas que habilita el dueño a cada empleado (el dueño pasa siempre)
+const { requireSection }    = enterpriseMiddleware;
 const certifiedMiddleware   = require("../middleware/certificatedMiddleware");
 const authMiddleware        = require("../middleware/authMiddleware");
 const { notifyNewApplicant } = require("../sseManager/sseApplicants");
@@ -232,7 +234,7 @@ vacancyRouter.get("/api/skills-list", certifiedMiddleware, async (req, res) => {
 
 // ─── GET /api/vacancies ───────────────────────────────────────────────────────
 // Las vacantes de la empresa — con postulantes completos para gestión
-vacancyRouter.get("/api/vacancies", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.get("/api/vacancies", enterpriseMiddleware, requireSection("vacancy", "postulados"), async (req, res) => {
   try {
     const {
       status,
@@ -248,9 +250,10 @@ vacancyRouter.get("/api/vacancies", enterpriseMiddleware, async (req, res) => {
     if (isNaN(parsedPage)  || parsedPage  < 1)                    return res.status(400).json({ message: "page debe ser un entero positivo" });
     if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) return res.status(400).json({ message: "limit debe ser entre 1 y 100" });
 
-    await autoCloseExpired(req.user.uid);
+    // req.enterprise.uid = la empresa (el dueño), también para sus empleados
+    await autoCloseExpired(req.enterprise.uid);
 
-    const filter = { publishedBy: req.user.uid };
+    const filter = { publishedBy: req.enterprise.uid };
 
     if (status) {
       if (!VALID_STATUS.includes(status)) {
@@ -291,11 +294,11 @@ vacancyRouter.get("/api/vacancies", enterpriseMiddleware, async (req, res) => {
 
 // ─── GET /api/vacancy/:id ─────────────────────────────────────────────────────
 // Detalle completo — la empresa ve todos los datos de sus postulantes
-vacancyRouter.get("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.get("/api/vacancy/:id", enterpriseMiddleware, requireSection("vacancy", "postulados"), async (req, res) => {
   try {
     const vacancy = await Vacancy.findOne({
       _id:         req.params.id,
-      publishedBy: req.user.uid,
+      publishedBy: req.enterprise.uid,
     }).lean();
 
     if (!vacancy) return res.status(404).json({ message: "Vacante no encontrada" });
@@ -308,9 +311,14 @@ vacancyRouter.get("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => 
 });
 
 // ─── POST /api/vacancy ────────────────────────────────────────────────────────
-vacancyRouter.post("/api/vacancy", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.post("/api/vacancy", enterpriseMiddleware, requireSection("vacancy"), async (req, res) => {
   try {
-    const claims     = req.user;
+    // Plan, cupo, nombre y logo del DUEÑO, leídos en vivo de Firebase: el token
+    // puede tener el cupo de hace una hora (se podía pasar del límite con un
+    // token viejo) y los empleados no tienen plan propio.
+    const ownerUid   = req.enterprise.uid;
+    const ownerRecord = await auth.getUser(ownerUid);
+    const claims     = ownerRecord.customClaims || {};
     const plan       = claims.enterprisePlan       ?? null;
     const expiryStr  = claims.enterprisePlanExpiry ?? null;
     const limit      = claims.vacancyLimit         ?? null;
@@ -362,9 +370,9 @@ vacancyRouter.post("/api/vacancy", enterpriseMiddleware, async (req, res) => {
       location:     location?.trim() || "Remoto",
       salaryRange:  salaryRange || { min: null, max: null, currency: "USD", visible: true },
       closesAt:     closesAt || null,
-      publishedBy:  req.user.uid,
-      companyName:  req.user.companyName || null,
-      companyLogo:  req.user.companyLogo || null,
+      publishedBy:  ownerUid,
+      companyName:  claims.companyName || null,
+      companyLogo:  claims.companyLogo || null,
       hideCompanyName: hideCompanyName === true,
     });
 
@@ -372,12 +380,13 @@ vacancyRouter.post("/api/vacancy", enterpriseMiddleware, async (req, res) => {
 
     // Incrementar vacanciesUsed en Firebase si hay límite
     if (limit !== null) {
-      const userRecord    = await auth.getUser(req.user.uid);
+      const userRecord    = await auth.getUser(ownerUid);
       const currentClaims = userRecord.customClaims || {};
-      await auth.setCustomUserClaims(req.user.uid, {
+      await auth.setCustomUserClaims(ownerUid, {
         ...currentClaims,
         vacanciesUsed: (currentClaims.vacanciesUsed ?? 0) + 1,
       });
+      enterpriseMiddleware.invalidateOwnerCache(ownerUid);
     }
 
     res.status(201).json({ message: "Vacante creada exitosamente", data: saved });
@@ -392,7 +401,7 @@ vacancyRouter.post("/api/vacancy", enterpriseMiddleware, async (req, res) => {
 });
 
 // ─── PUT /api/vacancy/:id ─────────────────────────────────────────────────────
-vacancyRouter.put("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.put("/api/vacancy/:id", enterpriseMiddleware, requireSection("vacancy"), async (req, res) => {
   try {
     const { valid, errors } = validateVacancyBody(req.body, true);
     if (!valid) return res.status(400).json({ message: "Error de validación", errors });
@@ -417,7 +426,7 @@ vacancyRouter.put("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => 
     }
 
     const updated = await Vacancy.findOneAndUpdate(
-      { _id: req.params.id, publishedBy: req.user.uid },
+      { _id: req.params.id, publishedBy: req.enterprise.uid },
       { $set: updates },
       { returnDocument: "after", runValidators: true }
     );
@@ -436,7 +445,7 @@ vacancyRouter.put("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => 
 });
 
 // ─── PATCH /api/vacancy/:id/status ───────────────────────────────────────────
-vacancyRouter.patch("/api/vacancy/:id/status", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.patch("/api/vacancy/:id/status", enterpriseMiddleware, requireSection("vacancy"), async (req, res) => {
   try {
     const { status } = req.body;
 
@@ -447,7 +456,7 @@ vacancyRouter.patch("/api/vacancy/:id/status", enterpriseMiddleware, async (req,
     }
 
     if (status === "active") {
-      const vacancy = await Vacancy.findOne({ _id: req.params.id, publishedBy: req.user.uid });
+      const vacancy = await Vacancy.findOne({ _id: req.params.id, publishedBy: req.enterprise.uid });
       if (!vacancy) return res.status(404).json({ message: "Vacante no encontrada o no autorizado" });
       if (vacancy.closesAt && new Date(vacancy.closesAt) < new Date()) {
         return res.status(400).json({ message: "No se puede reactivar una vacante con fecha de cierre vencida" });
@@ -455,7 +464,7 @@ vacancyRouter.patch("/api/vacancy/:id/status", enterpriseMiddleware, async (req,
     }
 
     const updated = await Vacancy.findOneAndUpdate(
-      { _id: req.params.id, publishedBy: req.user.uid },
+      { _id: req.params.id, publishedBy: req.enterprise.uid },
       { $set: { status } },
       { returnDocument: "after" }
     );
@@ -549,7 +558,7 @@ vacancyRouter.patch("/api/vacancy/:id/applicants", applyGuard, async (req, res) 
 });
 
 // ─── PATCH /api/vacancy/:id/applicants/:userId/status ────────────────────────
-vacancyRouter.patch("/api/vacancy/:id/applicants/:userId/status", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.patch("/api/vacancy/:id/applicants/:userId/status", enterpriseMiddleware, requireSection("postulados"), async (req, res) => {
   try {
     const { status } = req.body;
     const VALID_APPLICANT_STATUS = ["pending", "cv_read", "filter_1", "filter_2", "filter_3", "contact", "rejected"];
@@ -559,7 +568,7 @@ vacancyRouter.patch("/api/vacancy/:id/applicants/:userId/status", enterpriseMidd
       return res.status(400).json({ message: `status inválido. Opciones: ${VALID_APPLICANT_STATUS.join(", ")}` });
     }
 
-    const vacancy = await Vacancy.findOne({ _id: req.params.id, publishedBy: req.user.uid });
+    const vacancy = await Vacancy.findOne({ _id: req.params.id, publishedBy: req.enterprise.uid });
     if (!vacancy) return res.status(404).json({ message: "Vacante no encontrada o no autorizado" });
 
     const applicant = vacancy.applicants.find((a) => a.userId === req.params.userId);
@@ -593,9 +602,9 @@ vacancyRouter.patch("/api/vacancy/:id/applicants/:userId/status", enterpriseMidd
 });
 
 // ─── DELETE /api/vacancy/:id/applicants/:userId ───────────────────────────────
-vacancyRouter.delete("/api/vacancy/:id/applicants/:userId", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.delete("/api/vacancy/:id/applicants/:userId", enterpriseMiddleware, requireSection("postulados"), async (req, res) => {
   try {
-    const vacancy = await Vacancy.findOne({ _id: req.params.id, publishedBy: req.user.uid });
+    const vacancy = await Vacancy.findOne({ _id: req.params.id, publishedBy: req.enterprise.uid });
     if (!vacancy) return res.status(404).json({ message: "Vacante no encontrada o no autorizado" });
 
     const exists = vacancy.applicants.some((a) => a.userId === req.params.userId);
@@ -618,29 +627,31 @@ vacancyRouter.delete("/api/vacancy/:id/applicants/:userId", enterpriseMiddleware
 vacancyRouter.get("/api/user/notifications/stream", certifiedMiddleware, userSseHandler);
 
 // ─── DELETE /api/vacancy/:id ──────────────────────────────────────────────────
-vacancyRouter.delete("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => {
+vacancyRouter.delete("/api/vacancy/:id", enterpriseMiddleware, requireSection("vacancy"), async (req, res) => {
   try {
     const deleted = await Vacancy.findOneAndDelete({
       _id:         req.params.id,
-      publishedBy: req.user.uid,
+      publishedBy: req.enterprise.uid,
     });
 
     if (!deleted) return res.status(404).json({ message: "Vacante no encontrada o no autorizado" });
 
-    // Recuperar cupo si el plan tiene límite (b2b_seis)
-    const limit = req.user.vacancyLimit ?? null;
-    if (limit !== null) {
-      try {
-        const userRecord    = await auth.getUser(req.user.uid);
-        const currentClaims = userRecord.customClaims || {};
-        const currentUsed   = currentClaims.vacanciesUsed ?? 0;
-        await auth.setCustomUserClaims(req.user.uid, {
+    // Recuperar cupo si el plan tiene límite — en la cuenta del DUEÑO, leída en vivo
+    const ownerUid = req.enterprise.uid;
+    try {
+      const userRecord    = await auth.getUser(ownerUid);
+      const currentClaims = userRecord.customClaims || {};
+      const limit         = currentClaims.vacancyLimit ?? null;
+      if (limit !== null) {
+        const currentUsed = currentClaims.vacanciesUsed ?? 0;
+        await auth.setCustomUserClaims(ownerUid, {
           ...currentClaims,
           vacanciesUsed: Math.max(0, currentUsed - 1),
         });
-      } catch (claimErr) {
-        console.error("Error actualizando vacanciesUsed:", claimErr.message);
+        enterpriseMiddleware.invalidateOwnerCache(ownerUid);
       }
+    } catch (claimErr) {
+      console.error("Error actualizando vacanciesUsed:", claimErr.message);
     }
 
     res.json({ message: "Vacante eliminada correctamente" });

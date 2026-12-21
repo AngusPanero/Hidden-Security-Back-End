@@ -8,6 +8,7 @@ const adminMiddleware  = require("../middleware/adminMiddleware");
 const AdminSignGuard   = require("../models/AdminSignGuard");
 const AdminClaimsAudit = require("../models/AdminClaimsAudit");
 const { verifyPin }    = require("../utils/signPin");
+const { EnterpriseTeam } = require("../models/EnterpriseTeam");
 const {
     USER_PLANS,
     ENTERPRISE_PLANS,
@@ -28,7 +29,13 @@ const VALID_ACTIONS = [
     "clear_purchases",   // 5) solo compras
     "ban_user",          // 6) banear (conserva el resto de las claims)
     "unban_user",        // 7) desbanear (conserva el resto de las claims)
+    "reset_enterprise_pin", // 8) borra la clave de firma del dueño de una empresa (la vuelve a crear él)
 ];
+
+// Una cuenta EMPLEADO de empresa la maneja su dueño desde el panel: desde acá
+// solo se puede banear o desbanear. Darle planes, enterprise o partner, o
+// resetearla, la dejaría en un estado que el panel del dueño no controla.
+const MEMBER_ALLOWED_ACTIONS = ["ban_user", "unban_user"];
 
 const BAN_REASON_MAX = 200;
 
@@ -71,6 +78,8 @@ function sanitizeClaimsForResponse(claims) {
         admin:                 c.admin === true || c.isAdmin === true,
         isEnterprise:          !!c.isEnterprise,
         partner:               !!c.partner,
+        enterpriseRole:        c.enterpriseRole === "member" ? "member" : (c.isEnterprise ? "owner" : null),
+        enterpriseOwnerUid:    c.enterpriseRole === "member" ? (c.enterpriseOwnerUid ?? null) : null,
         companyName:           c.companyName ?? null,
         companyLogo:           c.companyLogo ?? null,
         purchases:             Array.isArray(c.purchases) ? c.purchases : [],
@@ -87,6 +96,7 @@ function sanitizeClaimsForResponse(claims) {
             "purchases", "purchaseExpiry", "enterprisePlan", "enterprisePlanExpiry",
             "enterprisePurchasedAt", "vacancyLimit", "vacanciesUsed",
             "banned", "bannedAt", "bannedReason",
+            "enterpriseRole", "enterpriseOwnerUid",
         ].includes(k)),
     };
 }
@@ -117,12 +127,24 @@ function signCloudinaryParams(params, apiSecret) {
     return crypto.createHash("sha1").update(toSign + apiSecret).digest("hex");
 }
 
-function validateLogoUrl(value) {
+// El logo solo puede ser una imagen de NUESTRA cuenta de Cloudinary, en la
+// carpeta de logos. Antes aceptaba cualquier https: un logo en un servidor ajeno
+// le pasaba la IP de cada alumno que veía la vacante a ese servidor.
+// Excepción: el logo que la empresa ya tenía (para no obligar a re-subirlo).
+function validateLogoUrl(value, currentLogo = null) {
     if (value === null || value === undefined || value === "") return { ok: true, url: null };
     if (typeof value !== "string" || value.length > LOGO_URL_MAX) return { ok: false };
+    const trimmed = value.trim();
+    if (currentLogo && trimmed === currentLogo) return { ok: true, url: currentLogo };
+
+    const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+    if (!cloud || /["'<>\s\\]/.test(trimmed)) return { ok: false };
     try {
-        const url = new URL(value.trim());
-        if (url.protocol !== "https:") return { ok: false };
+        const url = new URL(trimmed);
+        if (url.protocol !== "https:" || url.hostname !== "res.cloudinary.com") return { ok: false };
+        if (url.search || url.hash) return { ok: false };
+        if (!url.pathname.startsWith(`/${cloud}/image/upload/`)) return { ok: false };
+        if (!url.pathname.includes(`/${CLOUDINARY_FOLDER}/`)) return { ok: false };
         return { ok: true, url: url.toString() };
     } catch {
         return { ok: false };
@@ -187,10 +209,24 @@ adminClaimsRouter.get("/admin/claims/:uid", adminMiddleware, requireFreshAdmin, 
 
     try {
         const target = await auth.getUser(uid);
+        const c = target.customClaims || {};
+
+        // Dueño de empresa: estado de su clave de firma y cantidad de empleados
+        let enterpriseTeam = null;
+        if (c.isEnterprise === true && c.enterpriseRole !== "member") {
+            const team = await EnterpriseTeam.findOne({ ownerUid: uid }).select("pinSetAt pinLockedUntil members.status").lean();
+            enterpriseTeam = {
+                pinConfigured:  !!team?.pinSetAt,
+                pinLocked:      !!(team?.pinLockedUntil && team.pinLockedUntil > new Date()),
+                members:        team?.members?.length || 0,
+            };
+        }
+
         return res.json({
             uid:    target.uid,
             email:  target.email || null,
             claims: sanitizeClaimsForResponse(target.customClaims),
+            enterpriseTeam,
         });
     } catch (err) {
         if (err.code === "auth/user-not-found") return res.status(404).json({ message: "USUARIO_NO_ENCONTRADO" });
@@ -278,6 +314,14 @@ adminClaimsRouter.post("/admin/claims/:uid", adminMiddleware, requireFreshAdmin,
         return res.status(403).json({ message: "NO_SE_PUEDEN_MODIFICAR_CUENTAS_ADMIN" });
     }
 
+    if (currentClaims.enterpriseRole === "member" && !MEMBER_ALLOWED_ACTIONS.includes(action)) {
+        await audit(req, { targetUid, targetEmail: target.email, action, result: "rejected", detail: "target_is_enterprise_member" });
+        return res.status(409).json({
+            message: "CUENTA_EMPLEADO_DE_EMPRESA",
+            detail:  "Esta cuenta es un empleado de una empresa: la maneja su titular desde el panel. Desde acá solo se puede banear o desbanear.",
+        });
+    }
+
     const purchases      = Array.isArray(currentClaims.purchases) ? currentClaims.purchases : [];
     const purchaseExpiry = currentClaims.purchaseExpiry || {};
     const isEnterprise   = !!currentClaims.isEnterprise;
@@ -286,6 +330,7 @@ adminClaimsRouter.post("/admin/claims/:uid", adminMiddleware, requireFreshAdmin,
     let newClaims;            // objeto completo a setear (o null para borrar todo)
     let auditPayload = null;  // lo que se registra (sin pin)
     let revokeSessions = false;
+    let skipClaims = false;   // acciones que no tocan las claims (ej. resetear la clave de la empresa)
 
     const reject = async (status, message, detail) => {
         await audit(req, { targetUid, targetEmail: target.email, action, payload: auditPayload, result: "rejected", detail: message });
@@ -319,7 +364,7 @@ adminClaimsRouter.post("/admin/claims/:uid", adminMiddleware, requireFreshAdmin,
         // ── 2) Enterprise (+ plan opcional) ───────────────────────────────────
         case "set_enterprise": {
             const companyName = validateCompanyName(req.body.companyName);
-            const logo        = validateLogoUrl(req.body.companyLogo);
+            const logo        = validateLogoUrl(req.body.companyLogo, currentClaims.companyLogo || null);
             const plan        = req.body.plan || null;
             auditPayload = { companyName, companyLogo: logo.url ?? null, plan };
 
@@ -397,6 +442,22 @@ adminClaimsRouter.post("/admin/claims/:uid", adminMiddleware, requireFreshAdmin,
             break;
         }
 
+        // ── 8) Resetear la clave de firma del dueño de una empresa ────────────
+        // No toca claims: borra el hash y los intentos. El dueño la vuelve a
+        // crear desde Equipo confirmando con la contraseña de su cuenta.
+        case "reset_enterprise_pin": {
+            if (currentClaims.isEnterprise !== true) {
+                return reject(409, "NO_ES_EMPRESA", "Esta cuenta no es una empresa.");
+            }
+            const team = await EnterpriseTeam.findOne({ ownerUid: targetUid }).select("pinSetAt").lean();
+            if (!team?.pinSetAt) {
+                return reject(409, "SIN_CLAVE_DE_EMPRESA", "Esta empresa todavía no creó su clave de firma.");
+            }
+            newClaims  = currentClaims;
+            skipClaims = true;
+            break;
+        }
+
         // ── 7) Desbanear ──────────────────────────────────────────────────────
         // Quita solo los datos del ban y conserva el resto de las claims.
         case "unban_user": {
@@ -411,13 +472,22 @@ adminClaimsRouter.post("/admin/claims/:uid", adminMiddleware, requireFreshAdmin,
     }
 
     // ── 5. Límite de tamaño de Firebase ───────────────────────────────────────
-    if (newClaims && claimsByteSize(newClaims) > MAX_CLAIMS_BYTES) {
+    if (!skipClaims && newClaims && claimsByteSize(newClaims) > MAX_CLAIMS_BYTES) {
         return reject(413, "CLAIMS_DEMASIADO_GRANDES", `Firebase admite hasta ${MAX_CLAIMS_BYTES} bytes. Acortá el nombre/URL del logo o limpiá compras viejas.`);
     }
 
     // ── 6. Aplicar ────────────────────────────────────────────────────────────
     try {
-        await auth.setCustomUserClaims(targetUid, newClaims);
+        if (skipClaims) {
+            if (action === "reset_enterprise_pin") {
+                await EnterpriseTeam.updateOne(
+                    { ownerUid: targetUid },
+                    { $set: { pinHash: null, pinSetAt: null, pinFailedCount: 0, pinLockedUntil: null } }
+                );
+            }
+        } else {
+            await auth.setCustomUserClaims(targetUid, newClaims);
+        }
         if (revokeSessions) await auth.revokeRefreshTokens(targetUid);
 
         // Al desbanear: resetear intentos fallidos de login y dejar constancia

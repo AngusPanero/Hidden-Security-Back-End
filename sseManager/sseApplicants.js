@@ -1,5 +1,7 @@
 // Mapa uid (empresa) → Set de res
-// Igual que sseUserNotifications — cada empresa solo recibe sus propias postulaciones
+// Igual que sseUserNotifications — cada empresa solo recibe sus propias postulaciones.
+// La clave es el uid de la EMPRESA (el del dueño): así el dueño y sus empleados
+// con la pestaña "Postulados" reciben los mismos avisos.
 const applicantSseClients = new Map();
 
 // ─── Notificar nueva postulación a la empresa dueña de la vacante ─────────────
@@ -26,16 +28,20 @@ const notifyNewApplicant = (vacancyId, vacancyTitle, userId, applicantName = "",
 };
 
 // ─── Handler SSE para empresas autenticadas ───────────────────────────────────
+// Va después de enterpriseMiddleware y requireSection("postulados")
 const applicantSseHandler = (req, res) => {
-    // req.user es seteado por enterpriseMiddleware antes de llegar acá
-    const companyUid = req.user?.uid;
-    if (!companyUid) return res.status(401).end();
+    const companyUid = req.enterprise?.uid;
+    const viewerUid  = req.user?.uid;
+    if (!companyUid || !viewerUid) return res.status(401).end();
 
     res.setHeader("Content-Type",      "text/event-stream");
     res.setHeader("Cache-Control",     "no-cache");
     res.setHeader("Connection",        "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders();
+
+    // Quién está mirando este stream: para poder cortárselo si lo banean o lo eliminan
+    res.locals.viewerUid = viewerUid;
 
     if (!applicantSseClients.has(companyUid)) applicantSseClients.set(companyUid, new Set());
     applicantSseClients.get(companyUid).add(res);
@@ -52,4 +58,20 @@ const applicantSseHandler = (req, res) => {
     });
 };
 
-module.exports = { notifyNewApplicant, applicantSseHandler };
+// ─── Corta los streams abiertos de un usuario ─────────────────────────────────
+// Un stream abierto no vuelve a pasar por el middleware: sin esto, un empleado
+// baneado o eliminado seguiría recibiendo postulaciones en vivo.
+const disconnectApplicantViewer = (viewerUid) => {
+    if (!viewerUid) return;
+    for (const [companyUid, clients] of applicantSseClients) {
+        for (const client of clients) {
+            if (client.locals?.viewerUid === viewerUid) {
+                try { client.end(); } catch (_) { /* ya cerrado */ }
+                clients.delete(client);
+            }
+        }
+        if (clients.size === 0) applicantSseClients.delete(companyUid);
+    }
+};
+
+module.exports = { notifyNewApplicant, applicantSseHandler, disconnectApplicantViewer };

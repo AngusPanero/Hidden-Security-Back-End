@@ -17,6 +17,7 @@ const certificationRouter = require("./routes/certificationRouter")
 const corporativeMailingRouter = require("./routes/corporativeMailingRouter")
 const adminClaimsRouter = require("./routes/adminClaimsRoutes")
 const refreshClaimsRouter = require("./routes/refreshClaimsRouter")
+const enterpriseTeamRouter = require("./routes/enterpriseTeamRouter")
 const adminMiddleware = require("./middleware/adminMiddleware")
 const enterpriseMiddleware = require("./middleware/enterpriseMiddleware")
 const certifiedMiddleware = require("./middleware/certificatedMiddleware")
@@ -58,7 +59,8 @@ app.use(express.json())
 app.use(cookieParser())
 
 app.get("/api/payments/stream", adminMiddleware, sseHandler);
-app.get("/api/vacancy/applicants/stream", enterpriseMiddleware, applicantSseHandler);
+// Avisos de postulaciones: el dueño y los empleados con la pestaña "Postulados"
+app.get("/api/vacancy/applicants/stream", enterpriseMiddleware, enterpriseMiddleware.requireSection("postulados"), applicantSseHandler);
 
 const REQUIRE_CERTIFICATION = false; // Cambiar a true si se requiere certificación para aplicar a vacantes
 const applyGuard = REQUIRE_CERTIFICATION ? certifiedMiddleware : authMiddleware;
@@ -79,14 +81,16 @@ app.use(certificationRouter);
 app.use(corporativeMailingRouter);
 app.use(adminClaimsRouter);
 app.use(refreshClaimsRouter);
+app.use(enterpriseTeamRouter);
 app.use(publicCertificateRouter);
 app.use(learningProgressRouter)
 app.use(presenceRouter)
 app.use(externalCoursesRouter);
 app.use(partnerPoolRouter);
 
+// 404 con status 404 (antes respondía 200: un escáner veía todas las rutas como existentes)
 app.use((req, res) => {
-    res.send(`<h1>404 - Not Found</h1>`)
+    res.status(404).send(`<h1>404 - Not Found</h1>`)
 })
 
 app.listen(PORT, "0.0.0.0", (req, res) => {

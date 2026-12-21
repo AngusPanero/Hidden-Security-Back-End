@@ -11,7 +11,6 @@ const { LegalConsent, LEGAL_DOCUMENTS } = require("../models/LegalConsent");
 const loginLimiter = require("../middleware/rateLimitMiddleware")
 const checkBanned = require("../middleware/checkBanned")
 const verifyToken = require("../middleware/authMiddleware")
-const adminMiddleware = require("../middleware/adminMiddleware")
 // Clave de firma del admin (mismo util que usa el script de generación del hash)
 const { verifyPin } = require("../utils/signPin")
 // Axios
@@ -125,7 +124,7 @@ async function sendVerificationEmail(email) {
         htmlContent: html,
     });
  
-    console.log(`✅ Email de verificación enviado a ${email}`);
+    console.log("✅ Email de verificación enviado"); // sin el mail: los logs de Render no guardan datos personales
 }
 
 async function sendPasswordResetEmailBrevo(email) {
@@ -820,62 +819,10 @@ authRouter.post("/logout", async (req, res) => {
     }
 })
 
-// ─── POST /admin/ban-user ─────────────────────────────────────────────────────
-authRouter.post("/admin/ban-user", adminMiddleware, async (req, res) => {
-    const { email } = req.body
-    if(!email){
-        return res.status(400).json({ message: "Email is required to audit failed login! 🔴" })
-    }
-    try {
-        const now = Date.now()
-        const user = await auth.getUserByEmail(email)
-        // Merge con las claims existentes para no perder roles ni compras
-        await auth.setCustomUserClaims(user.uid, {
-            ...(user.customClaims || {}),
-            banned: true,
-            bannedAt: now,
-            bannedReason: "Banned directly by admin."
-        })
-        await auth.revokeRefreshTokens(user.uid)
-        return res.status(200).json({ message: "User banned successfully! 🟢" })
-    } catch (error) {
-        console.error(esProduccion ? `Error auditing failed login 🔴` : `Error auditing failed login 🔴 ${error}`);
-        return res.status(500).json({ message: "Error auditing failed login! 🔴" });  
-    }
-})
-
-// ─── POST /unban-user ─────────────────────────────────────────────────────────
-authRouter.post("/unban-user", adminMiddleware, async (req, res) => {
-    const { uid } = req.body
-    if(!uid){
-        return res.status(400).json({ message: "User UID is required! 🔴" })
-    }
-    try {
-        const user = await auth.getUser(uid)
-        // Quita solo los datos del baneo y conserva el resto de las claims
-        const { banned, bannedAt, bannedReason, ...restClaims } = user.customClaims || {};
-        await auth.setCustomUserClaims(uid, { ...restClaims, banned: false })
-        await auth.revokeRefreshTokens(uid)
-        // El contador de login está guardado por email (no por uid): antes este
-        // filtro nunca encontraba nada. Ahora el desbaneo también levanta el bloqueo.
-        if (user.email) {
-            await Audit.updateOne(
-                { email: normalizeEmail(user.email), event: "login-failed" },
-                { $set: { attempts: 0, lastAttemptAt: null } }
-            )
-        }
-        await Audit.create({
-            uid,
-            email: user.email,
-            event: "forced_logout",
-            metadata: { action: "unban", by: "admin" }
-        });
-        return res.status(200).json({ message: "User unbanned successfully! 🟢" });
-    } catch (error) {
-        console.error(esProduccion ? `Error unbanning user! 🔴` : `Error unbanning user! 🔴 ${error}`);
-        return res.status(500).json({ message: "Error unbanning user! 🔴" });
-    }
-})
+// ─── Baneos ───────────────────────────────────────────────────────────────────
+// Las rutas viejas POST /admin/ban-user y POST /unban-user se eliminaron: no
+// pedían la clave de firma ni re-chequeaban al admin y podían banear a otro admin.
+// Banear y desbanear se hace solo desde el ClaimsManager (/admin/claims/:uid).
 
 // ─── GET /check-auth ──────────────────────────────────────────────────────────
 authRouter.get("/check-auth", verifyToken, async (req, res) => {

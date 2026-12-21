@@ -4,6 +4,8 @@ const usersDatabaseRouter = express.Router();
 const { CV } = require("../models/cvModel");
 const auth = require("../config/firebase"); // mismo export que usa tu script certifySkills.js
 const enterpriseMiddleware = require("../middleware/enterpriseMiddleware");
+// Solo el dueño o los empleados con la pestaña "Usuarios"
+const onlyUsersSection = enterpriseMiddleware.requireSection("users");
 const { readCompletedCourses, getCourseSkillsFromClaims } = require("../config/courses");
 
 const esProduccion = process.env.NODE_ENV === "production";
@@ -135,7 +137,7 @@ async function getClaimsValidationsMap(userIds) {
 }
 
 // ─── GET /api/users-database ───────────────────────────────────────────────────
-usersDatabaseRouter.get("/api/users-database", enterpriseMiddleware, usersDatabaseLimiter, async (req, res) => {
+usersDatabaseRouter.get("/api/users-database", enterpriseMiddleware, onlyUsersSection, usersDatabaseLimiter, async (req, res) => {
   try {
     const page  = Math.max(1, parseInt(queryString(req.query.page, 6))  || 1);
     const limit = Math.min(50, Math.max(1, parseInt(queryString(req.query.limit, 3)) || 15));
@@ -288,7 +290,7 @@ usersDatabaseRouter.get("/api/users-database", enterpriseMiddleware, usersDataba
 });
 
 // ─── GET /api/users-database/skills-summary ────────────────────────────────────
-usersDatabaseRouter.get("/api/users-database/skills-summary", enterpriseMiddleware, usersDatabaseLimiter, async (req, res) => {
+usersDatabaseRouter.get("/api/users-database/skills-summary", enterpriseMiddleware, onlyUsersSection, usersDatabaseLimiter, async (req, res) => {
   try {
     const allCVs = await CV.find({}, { userId: 1, skills: 1 }).lean();
 
