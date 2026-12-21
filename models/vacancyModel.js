@@ -135,6 +135,13 @@ const vacancySchema = new mongoose.Schema(
       default: null,
     },
 
+    // true = la oferta se publica como "Empresa Anónima": el nombre y el logo
+    // se guardan igual (la empresa los ve) pero el back no los manda a usuarios.
+    hideCompanyName: {
+      type: Boolean,
+      default: false,
+    },
+
     closesAt: {
       type: Date,
       default: null,

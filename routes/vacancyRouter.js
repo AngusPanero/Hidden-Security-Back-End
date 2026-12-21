@@ -105,6 +105,11 @@ function validateVacancyBody(body, partial = false) {
     errors.push("location: debe ser un string");
   }
 
+  // Solo boolean real: "false" (string) o un objeto no pasan
+  if (has("hideCompanyName") && typeof body.hideCompanyName !== "boolean") {
+    errors.push("hideCompanyName: debe ser boolean");
+  }
+
   if (has("salaryRange")) {
     const sr = body.salaryRange;
     if (typeof sr !== "object" || Array.isArray(sr)) {
@@ -142,6 +147,14 @@ function validateVacancyBody(body, partial = false) {
   }
 
   return { valid: errors.length === 0, errors };
+}
+
+// ─── Vista pública de una vacante ─────────────────────────────────────────────
+// Si la empresa eligió publicar como anónima, el nombre y el logo se quitan acá,
+// en el servidor: si solo se ocultaran en el front, seguirían viajando en el JSON.
+function toPublicVacancy(v) {
+  if (!v || v.hideCompanyName !== true) return { ...v, hideCompanyName: false };
+  return { ...v, companyName: null, companyLogo: null, hideCompanyName: true };
 }
 
 // ─── Cierra automáticamente las vacantes vencidas de una empresa ──────────────
@@ -201,7 +214,7 @@ vacancyRouter.get("/api/public/vacancies", async (req, res) => {
     ]);
 
     res.json({
-      data: vacancies,
+      data: vacancies.map(toPublicVacancy),
       meta: { total, page: parsedPage, limit: parsedLimit, totalPages: Math.ceil(total / parsedLimit) },
     });
   } catch (err) {
@@ -335,7 +348,7 @@ vacancyRouter.post("/api/vacancy", enterpriseMiddleware, async (req, res) => {
     const {
       title, description, requirements, skills,
       experienceLevel, modality, contractType,
-      location, salaryRange, closesAt,
+      location, salaryRange, closesAt, hideCompanyName,
     } = req.body;
 
     const vacancy = new Vacancy({
@@ -352,6 +365,7 @@ vacancyRouter.post("/api/vacancy", enterpriseMiddleware, async (req, res) => {
       publishedBy:  req.user.uid,
       companyName:  req.user.companyName || null,
       companyLogo:  req.user.companyLogo || null,
+      hideCompanyName: hideCompanyName === true,
     });
 
     const saved = await vacancy.save();
@@ -386,7 +400,7 @@ vacancyRouter.put("/api/vacancy/:id", enterpriseMiddleware, async (req, res) => 
     const EDITABLE_FIELDS = [
       "title", "description", "requirements", "skills",
       "experienceLevel", "modality", "contractType",
-      "location", "salaryRange", "closesAt",
+      "location", "salaryRange", "closesAt", "hideCompanyName",
     ];
 
     const updates = {};
@@ -557,13 +571,16 @@ vacancyRouter.patch("/api/vacancy/:id/applicants/:userId/status", enterpriseMidd
       { returnDocument: "after" }
     );
 
-    // companyName y companyLogo desde la vacante en DB — no desde las claims
+    // companyName y companyLogo desde la vacante en DB — no desde las claims.
+    // Si la vacante es anónima, tampoco viajan en la notificación al postulante.
+    const anonymous = vacancy.hideCompanyName === true;
     notifyUser(req.params.userId, {
-      type:         "application_status",
-      vacancyId:    vacancy._id.toString(),
-      vacancyTitle: vacancy.title,
-      companyName:  vacancy.companyName || null,
-      companyLogo:  vacancy.companyLogo || null,
+      type:            "application_status",
+      vacancyId:       vacancy._id.toString(),
+      vacancyTitle:    vacancy.title,
+      companyName:     anonymous ? null : vacancy.companyName || null,
+      companyLogo:     anonymous ? null : vacancy.companyLogo || null,
+      hideCompanyName: anonymous,
       status,
     });
 
