@@ -62,3 +62,5 @@ addCompletedCourse.js
 # Pool
 /scripts/simularPool.js
 /scripts/generateSignPinHash.js
+
+upgradeBusinessLimit.js

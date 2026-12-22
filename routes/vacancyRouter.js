@@ -662,4 +662,35 @@ vacancyRouter.delete("/api/vacancy/:id", enterpriseMiddleware, requireSection("v
   }
 });
 
+// ─── GET /api/user/vacancy/:id ────────────────────────────────────────────────
+// Una vacante por ID, para el enlace directo /vacantes/:id. Solo con sesión.
+// Inexistente, cerrada, vencida o con ID mal formado → siempre el mismo 404.
+vacancyRouter.get("/api/user/vacancy/:id", authMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const notFound = () => res.status(404).json({ message: "La vacante ya no está disponible" });
+
+    if (!/^[a-f\d]{24}$/i.test(id)) return notFound();
+
+    // closesAt se guarda a las 00:00: se cuenta el día de cierre completo,
+    // igual que el "Cierra hoy" de JobBoard
+    const limit = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const vacancy = await Vacancy.findOne({
+      _id:    id,
+      status: "active",
+      $or:    [{ closesAt: null }, { closesAt: { $gt: limit } }],
+    })
+      .select("-publishedBy -applicants -__v")
+      .lean();
+
+    if (!vacancy) return notFound();
+
+    res.json({ data: toPublicVacancy(vacancy) });
+  } catch (err) {
+    console.error(esProduccion ? "Error GET /user/vacancy/:id" : `Error GET /user/vacancy/:id: ${err}`);
+    res.status(500).json({ message: "Error al obtener la vacante" });
+  }
+});
+
 module.exports = vacancyRouter;

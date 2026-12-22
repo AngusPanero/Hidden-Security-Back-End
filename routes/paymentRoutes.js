@@ -77,7 +77,7 @@ const PLANS_WITH_VOUCHER_ADDON = ['starter'];
 // Límite de publicaciones por plan enterprise
 const ENTERPRISE_VACANCY_LIMITS = {
     business:   5,    // 6 meses → 5 publicaciones
-    enterprise: null, // 12 meses → ilimitadas (null = sin límite)
+    enterprise: 15, // 12 meses → 15
 };
 
 // Estados de MP que todavía pueden terminar aprobados

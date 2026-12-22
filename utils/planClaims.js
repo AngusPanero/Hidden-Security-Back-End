@@ -25,7 +25,7 @@ const BUNDLED_VOUCHERS = {
 // Límite de publicaciones de vacantes por plan enterprise (null = ilimitado)
 const ENTERPRISE_VACANCY_LIMITS = {
     business:   5,
-    enterprise: null,
+    enterprise: 15,
 };
 
 // Claims que representan una COMPRA (se borran en "limpiar compras").
