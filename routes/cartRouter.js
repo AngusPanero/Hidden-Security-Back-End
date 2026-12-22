@@ -247,3 +247,4 @@ cartRouter.delete("/api/coupons/:id", adminMiddleware, async (req, res) => {
 });
 
 module.exports = cartRouter;
+module.exports.checkSignPin = checkSignPin;
