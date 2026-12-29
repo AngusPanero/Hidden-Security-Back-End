@@ -100,7 +100,7 @@ const vacancySchema = new mongoose.Schema(
           applicantPhone: { type: String, trim: true, default: "" },
           status:    {
             type:    String,
-            enum:    ["pending", "cv_read", "filter_1", "filter_2", "filter_3", "contact", "rejected"],
+            enum:    ["pending", "cv_read", "filter_1", "filter_2", "filter_3", "contact", "hired", "rejected"],
             default: "pending",
           },
           appliedAt: { type: Date, default: Date.now },

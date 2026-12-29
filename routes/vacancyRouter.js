@@ -7,6 +7,7 @@ const enterpriseMiddleware  = require("../middleware/enterpriseMiddleware");
 const { requireSection }    = enterpriseMiddleware;
 const certifiedMiddleware   = require("../middleware/certificatedMiddleware");
 const authMiddleware        = require("../middleware/authMiddleware");
+const adminMiddleware       = require("../middleware/adminMiddleware");
 const { notifyNewApplicant } = require("../sseManager/sseApplicants");
 const { notifyUser, userSseHandler } = require("../sseManager/sseUserNotifications");
 const { CV }                         = require("../models/cvModel");
@@ -561,7 +562,7 @@ vacancyRouter.patch("/api/vacancy/:id/applicants", applyGuard, async (req, res) 
 vacancyRouter.patch("/api/vacancy/:id/applicants/:userId/status", enterpriseMiddleware, requireSection("postulados"), async (req, res) => {
   try {
     const { status } = req.body;
-    const VALID_APPLICANT_STATUS = ["pending", "cv_read", "filter_1", "filter_2", "filter_3", "contact", "rejected"];
+    const VALID_APPLICANT_STATUS = ["pending", "cv_read", "filter_1", "filter_2", "filter_3", "contact", "hired", "rejected"];
 
     if (!status) return res.status(400).json({ message: "status es requerido" });
     if (!VALID_APPLICANT_STATUS.includes(status)) {
@@ -690,6 +691,88 @@ vacancyRouter.get("/api/user/vacancy/:id", authMiddleware, async (req, res) => {
   } catch (err) {
     console.error(esProduccion ? "Error GET /user/vacancy/:id" : `Error GET /user/vacancy/:id: ${err}`);
     res.status(500).json({ message: "Error al obtener la vacante" });
+  }
+});
+
+// ─── ADMIN: métricas de vacantes ──────────────────────────────────────────────
+const APPLICANT_STATUSES = Vacancy.schema.path("applicants").schema.path("status").enumValues;
+
+// Situación real de la publicación. autoCloseExpired solo corre cuando la empresa
+// entra a su panel, así que una vencida puede seguir como "active" en la base.
+// El día de cierre cuenta completo, igual que en GET /api/user/vacancy/:id.
+function getVacancyState(v) {
+  if (v.status !== "active") return v.status; // "paused" | "closed"
+  const limit = Date.now() - 24 * 60 * 60 * 1000;
+  return v.closesAt && new Date(v.closesAt).getTime() <= limit ? "expired" : "active";
+}
+
+// ─── GET /admin/vacancies/metrics ─────────────────────────────────────────────
+// Todas las publicaciones con la cantidad de postulados por estado.
+// Solo números: los datos personales se piden aparte, al abrir una publicación.
+vacancyRouter.get("/admin/vacancies/metrics", adminMiddleware, async (req, res) => {
+  try {
+    const vacancies = await Vacancy.find({})
+      .select("title companyName hideCompanyName status createdAt closesAt modality experienceLevel applicants.status")
+      .lean();
+
+    const data = vacancies
+      .map((v) => {
+        const counts = Object.fromEntries(APPLICANT_STATUSES.map((s) => [s, 0]));
+        const applicants = v.applicants ?? [];
+        applicants.forEach((a) => {
+          counts[APPLICANT_STATUSES.includes(a.status) ? a.status : "pending"] += 1;
+        });
+        return {
+          id:              v._id,
+          title:           v.title,
+          companyName:     v.companyName ?? null,
+          hideCompanyName: v.hideCompanyName === true,
+          state:           getVacancyState(v),
+          modality:        v.modality,
+          experienceLevel: v.experienceLevel,
+          createdAt:       v.createdAt ?? null,
+          closesAt:        v.closesAt ?? null,
+          total:           applicants.length,
+          counts,
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt ?? 0) - new Date(a.createdAt ?? 0));
+
+    res.set("Cache-Control", "no-store");
+    res.json({ data });
+  } catch (err) {
+    console.error(esProduccion ? "Error GET /admin/vacancies/metrics" : `Error GET /admin/vacancies/metrics: ${err}`);
+    res.status(500).json({ message: "Error al obtener las métricas de vacantes" });
+  }
+});
+
+// ─── GET /admin/vacancies/:id/applicants ──────────────────────────────────────
+// Postulados de una publicación. Sin teléfono: no hace falta para las métricas.
+vacancyRouter.get("/admin/vacancies/:id/applicants", adminMiddleware, async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!/^[a-f\d]{24}$/i.test(id)) return res.status(400).json({ message: "ID inválido" });
+
+    const vacancy = await Vacancy.findById(id)
+      .select("applicants.userId applicants.applicantName applicants.applicantEmail applicants.status applicants.appliedAt")
+      .lean();
+    if (!vacancy) return res.status(404).json({ message: "Vacante no encontrada" });
+
+    const data = (vacancy.applicants ?? [])
+      .map((a) => ({
+        userId:    a.userId,
+        name:      a.applicantName  || "",
+        email:     a.applicantEmail || "",
+        status:    APPLICANT_STATUSES.includes(a.status) ? a.status : "pending",
+        appliedAt: a.appliedAt ?? null,
+      }))
+      .sort((a, b) => new Date(b.appliedAt ?? 0) - new Date(a.appliedAt ?? 0));
+
+    res.set("Cache-Control", "no-store");
+    res.json({ data });
+  } catch (err) {
+    console.error(esProduccion ? "Error GET /admin/vacancies/:id/applicants" : `Error GET /admin/vacancies/:id/applicants: ${err}`);
+    res.status(500).json({ message: "Error al obtener los postulados" });
   }
 });
 
